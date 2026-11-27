@@ -10,7 +10,11 @@
 // - font TTF/OTF salvato nella cartella e caricato con await loadFont();
 // - le parole "Gira" e "gira" ruotano una volta;
 // - le altre lettere si ingrandiscono in sequenza;
-// - ogni spirale parte con un clic; dopo la pausa, un clic fa ripartire il cerchio.
+// - il cerchio parte da solo e la spirale parte con un clic;
+// - un clic durante la spirale riporta al cerchio e fa ripartire il ciclo;
+// - il raggio arriva a zero: al centro non resta il cerchietto vuoto;
+// - la scritta continua a comparire e la spirale gira senza dissolvenze;
+// - i caratteri della spirale sono disegnati una volta in un buffer e ruotati insieme.
 
 const testo = "Gira il mondo gira nello spazio senza fine";
 const parolaIniziale = "Gira";
@@ -25,29 +29,29 @@ const spaziTraFineEInizio = 1;
 const testoInCerchio = testo + " ".repeat(spaziTraFineEInizio);
 const testoInSpirale = testo + " ";
 const nomeFont = "Helvetica.ttf";
-const dimensioneTesto = 24;
+const dimensioneTesto = 30;
 const raggioTesto = 150;
+const raggioSpirale = 165;
 const durataRotazioneParola = 800;
 const intervalloLettera = 300;
 const scalaMassimaLettera = 1.8;
 const durataCrescita = 90;
 const durataRientro = 200;
-const durataDissolvenzaVortice = 600;
-const durataDissolvenzaFinale = 1500;
-const durataSchermoVuoto = 3000;
 const durataRotazioneSpirale = 10000;
 const velocitaMinimaSpirale = 0.7;
 const velocitaMassimaSpirale = 1.3;
 const frequenzaVariazioneVelocita = 0.00003;
 const intervalloLetteraSpirale = 80;
 const spazioTraLettereSpirale = 3;
-const fattoreRaggioSpirale = 0.992;
-const scalaMinimaSpirale = 0.103;
-const numeroMassimoCaratteriSpirale = Math.ceil(
-  Math.log(scalaMinimaSpirale) / Math.log(fattoreRaggioSpirale)
-) + 1;
+const latoBufferSpirale = 400;
+// raggio e lettere si riducono insieme: le spire arrivano al centro
+const fattoreRaggioSpirale = 0.995;
+const fattoreScalaSpirale = 0.995;
+const scalaMinimaSpirale = 0;
+const raggioMinimoSpirale = 0;
 const coloreSfondo = "#ccecff";
 const coloreCaratteri = "#003366";
+const massimoGradienteColore = 0.6;
 
 let font;
 let rotazioneIniziale;
@@ -60,22 +64,23 @@ let inizioIngrandimentoSpazio = 0;
 let durataCiclo = 0;
 let inizioCiclo = 0;
 let inizioSpirale = null;
-let inizioDissolvenzaRitorno = null;
-let inizioComparsaCerchio = null;
 let avanzamentoSpirale = 0;
 let ultimoTempoSpirale = 0;
-let attesaClickRipartenza = false;
-let richiestaRipartenza = false;
 let angoliCerchio = [];
-let angoliSpirale = [];
-let raggiSpirale = [];
-let scaleSpirale = [];
+let spiraleGrafica;
+let ultimoCarattereMemorizzato = -1;
+let angoloSpiraleCorrente = 0;
+let raggioPrecedente = raggioSpirale;
+let scalaPrecedente = 1;
+let coloreInizioSpirale;
+let coloreCentroSpirale;
 
 async function setup() {
   createCanvas(600, 600);
   noCursor();
   font = await loadFont(nomeFont);
   textFont(font);
+  textStyle(BOLD);
   textSize(dimensioneTesto);
   textAlign(CENTER, CENTER);
   calcolaPosizioniCerchio();
@@ -86,7 +91,10 @@ async function setup() {
       angoliCerchio[ultimoCarattereIniziale]) /
     2;
   rotazioneIniziale = -HALF_PI - centroParolaIniziale;
-  calcolaPosizioniSpirale();
+  coloreInizioSpirale = color(coloreCaratteri);
+  coloreCentroSpirale = color(coloreSfondo);
+  spiraleGrafica = createGraphics(latoBufferSpirale, latoBufferSpirale);
+  preparaBufferSpirale();
 
   indiciIlMondo = trovaIndiciLettere(sequenzaIlMondo);
   indiciSpazio = trovaIndiciLettere(sequenzaSpazio);
@@ -180,39 +188,28 @@ function draw() {
 }
 
 function mousePressed() {
-  if (attesaClickRipartenza) {
-    const tempoRitorno = millis() - inizioDissolvenzaRitorno;
-    const finePausaVuota =
-      durataDissolvenzaFinale + durataSchermoVuoto;
-
-    if (tempoRitorno >= finePausaVuota) {
-      attesaClickRipartenza = false;
-      inizioComparsaCerchio = millis();
-    } else {
-      richiestaRipartenza = true;
-    }
-
+  if (inizioSpirale !== null) {
+    // si torna all'animazione principale e si azzera anche la spirale
+    inizioSpirale = null;
+    inizioCiclo = millis();
+    avanzamentoSpirale = 0;
+    ultimoTempoSpirale = 0;
+    ultimoTempoRotazioneSpirale = 0;
+    rotazioneSpirale = 0;
+    preparaBufferSpirale();
     return;
   }
 
-  if (
-    inizioSpirale === null &&
-    millis() - inizioCiclo >= durataCiclo
-  ) {
+  if (millis() - inizioCiclo >= durataCiclo) {
     inizioSpirale = millis();
   }
 }
 
 function disegnaCursore() {
-  if (attesaClickRipartenza) {
-    cursor(HAND);
-    return;
-  }
-
-  const animazioneCerchioTerminata =
-    millis() - inizioCiclo >= durataCiclo;
-
-  if (animazioneCerchioTerminata && inizioSpirale === null) {
+  if (
+    inizioSpirale !== null ||
+    millis() - inizioCiclo >= durataCiclo
+  ) {
     cursor(HAND);
     return;
   }
@@ -263,222 +260,138 @@ function eLetteraDiUnaParolaCheRuota(indice) {
 }
 
 function disegnaSpirale(tempo) {
-  if (tempo < durataDissolvenzaVortice) {
-    const progressoDissolvenza = tempo / durataDissolvenzaVortice;
-    const opacitaFrase = 255 * (1 - progressoDissolvenza);
-    disegnaCerchioEsterno(opacitaFrase);
-    return;
-  }
-
-  const tempoAvanzamento = tempo - durataDissolvenzaVortice;
-  const deltaTempo = Math.max(0, tempoAvanzamento - ultimoTempoSpirale);
+  const deltaTempo = Math.max(0, tempo - ultimoTempoSpirale);
+  // il rumore campiona il tempo assoluto, così ogni giro è diverso
   const variazioneVelocita =
     velocitaMinimaSpirale +
     (velocitaMassimaSpirale - velocitaMinimaSpirale) *
-      noise(tempoAvanzamento * frequenzaVariazioneVelocita);
+      noise(millis() * frequenzaVariazioneVelocita);
   avanzamentoSpirale +=
     (deltaTempo * variazioneVelocita) / intervalloLetteraSpirale;
-  ultimoTempoSpirale = tempoAvanzamento;
-
-  const numeroPassi = Math.floor(avanzamentoSpirale);
-  const progressoPasso = avanzamentoSpirale - numeroPassi;
-  const spiraleCompleta =
-    numeroPassi >= numeroMassimoCaratteriSpirale;
-  const ultimaPosizione = Math.min(
-    numeroMassimoCaratteriSpirale - 1,
-    numeroPassi
-  );
-  if (spiraleCompleta && inizioDissolvenzaRitorno === null) {
-    inizioDissolvenzaRitorno = millis();
-  }
-
-  let opacitaSpirale = 255;
-  let opacitaCerchio = 0;
-  let dissolvenzaRitornoCompletata = false;
-  if (inizioDissolvenzaRitorno !== null) {
-    const tempoRitorno = millis() - inizioDissolvenzaRitorno;
-    const finePausaVuota =
-      durataDissolvenzaFinale + durataSchermoVuoto;
-
-    if (tempoRitorno < durataDissolvenzaFinale) {
-      opacitaSpirale =
-        255 * (1 - tempoRitorno / durataDissolvenzaFinale);
-    } else if (inizioComparsaCerchio === null) {
-      opacitaSpirale = 0;
-      if (tempoRitorno >= durataDissolvenzaFinale) {
-        attesaClickRipartenza = true;
-      }
-
-      if (tempoRitorno >= finePausaVuota) {
-        if (richiestaRipartenza) {
-          attesaClickRipartenza = false;
-          inizioComparsaCerchio = millis();
-        }
-      }
-    } else if (
-      millis() - inizioComparsaCerchio <
-      durataDissolvenzaFinale
-    ) {
-      opacitaSpirale = 0;
-      opacitaCerchio =
-        (255 * (millis() - inizioComparsaCerchio)) /
-        durataDissolvenzaFinale;
-    } else {
-      opacitaSpirale = 0;
-      opacitaCerchio = 255;
-      dissolvenzaRitornoCompletata = true;
-    }
-
-    if (opacitaCerchio > 0) {
-      disegnaCerchioEsterno(opacitaCerchio);
-    }
-  }
+  ultimoTempoSpirale = tempo;
 
   const deltaTempoRotazione = Math.max(
     0,
-    tempoAvanzamento - ultimoTempoRotazioneSpirale
+    tempo - ultimoTempoRotazioneSpirale
   );
-  rotazioneSpirale +=
+  rotazioneSpirale -=
     (deltaTempoRotazione * TWO_PI) / durataRotazioneSpirale;
-  ultimoTempoRotazioneSpirale = tempoAvanzamento;
-  if (opacitaSpirale > 0) {
-    disegnaCaratteriSpirale(
-      ultimaPosizione,
-      progressoPasso,
-      rotazioneSpirale,
-      opacitaSpirale
-    );
-  }
+  ultimoTempoRotazioneSpirale = tempo;
 
-  if (dissolvenzaRitornoCompletata) {
-    inizioCiclo = millis();
-    inizioSpirale = null;
-    inizioDissolvenzaRitorno = null;
-    inizioComparsaCerchio = null;
-    avanzamentoSpirale = 0;
-    ultimoTempoSpirale = 0;
-    rotazioneSpirale = 0;
-    ultimoTempoRotazioneSpirale = 0;
-    attesaClickRipartenza = false;
-    richiestaRipartenza = false;
-  }
+  // i caratteri non finiscono: il raggio si avvicina al centro senza azzerarsi
+  const numeroPassi = Math.floor(avanzamentoSpirale);
+  const progressoPasso = avanzamentoSpirale - numeroPassi;
+
+  disegnaCaratteriSpirale(numeroPassi, progressoPasso, rotazioneSpirale);
 }
 
-function disegnaCaratteriSpirale(
-  ultimaPosizione,
-  progressoPasso,
-  rotazione,
-  opacitaGenerale
-) {
-  const tempoRotazioneG =
-    inizioSpirale === null
-      ? Math.max(0, millis() - inizioCiclo - durataCiclo)
-      : 0;
-  const coloreInizio = color(coloreCaratteri);
-  const coloreCentro = color(coloreSfondo);
+function calcolaDatiCarattere(posizione) {
+  // raggio e lettere calano insieme: il centro si riempie senza sovrapposizioni
+  const fattoreScala = Math.pow(fattoreScalaSpirale, posizione);
+  const fattoreRaggio = Math.pow(fattoreRaggioSpirale, posizione);
+  const scala = scalaMinimaSpirale + (1 - scalaMinimaSpirale) * fattoreScala;
+  const raggio =
+    raggioMinimoSpirale +
+    (raggioSpirale - raggioMinimoSpirale) * fattoreRaggio;
+  let angolo = angoloSpiraleCorrente;
 
-  for (let posizione = 0; posizione <= ultimaPosizione; posizione++) {
-    const indiceCarattere =
-      (indiceParolaIniziale + posizione) % testoInSpirale.length;
-    const carattere = testoInSpirale[indiceCarattere];
-    const angolo = -HALF_PI + rotazione + angoliSpirale[posizione];
-    const raggio = raggiSpirale[posizione];
-    const x = cos(angolo) * raggio;
-    const y = sin(angolo) * raggio;
-    const opacita =
-      posizione > 0 &&
-      posizione === ultimaPosizione &&
-      ultimaPosizione < numeroMassimoCaratteriSpirale - 1
-        ? progressoPasso * 255
-        : 255;
-    const rotazioneG =
-      posizione === 0
-        ? (TWO_PI * tempoRotazioneG) / durataRotazioneCursore
-        : 0;
-    const progressoBase =
-      posizione / (numeroMassimoCaratteriSpirale - 1);
-    const progressoColore = Math.pow(progressoBase, 0.45);
-    const coloreCarattere = lerpColor(
-      coloreInizio,
-      coloreCentro,
-      progressoColore
-    );
-
-    push();
-    translate(x, y);
-    rotate(angolo + HALF_PI + rotazioneG);
-    fill(
-      red(coloreCarattere),
-      green(coloreCarattere),
-      blue(coloreCarattere),
-      (opacita * opacitaGenerale) / 255
-    );
-    scale(scaleSpirale[posizione]);
-    textSize(dimensioneTesto);
-    text(carattere, 0, 0);
-    pop();
-  }
-}
-
-function disegnaCerchioEsterno(opacita) {
-  push();
-  drawingContext.globalAlpha = opacita / 255;
-
-  for (let i = 0; i < testoInCerchio.length; i++) {
-    if (eLetteraDiUnaParolaCheRuota(i)) {
-      continue;
-    }
-
-    const angolo = rotazioneIniziale + angoliCerchio[i];
-    const x = cos(angolo) * raggioTesto;
-    const y = sin(angolo) * raggioTesto;
-
-    push();
-    translate(x, y);
-    rotate(angolo + HALF_PI);
-    fill(coloreCaratteri);
-    text(testoInCerchio[i], 0, 0);
-    pop();
-  }
-
-  disegnaParola(parolaIniziale, indiceParolaIniziale, 0);
-  disegnaParola(secondaParola, indiceSecondaParola, 0);
-  pop();
-}
-
-function calcolaPosizioniSpirale() {
-  let angolo = 0;
-  angoliSpirale[0] = 0;
-  raggiSpirale[0] = raggioTesto;
-  scaleSpirale[0] = 1;
-
-  for (
-    let posizione = 1;
-    posizione < numeroMassimoCaratteriSpirale;
-    posizione++
-  ) {
+  if (posizione > 0) {
     const indicePrecedente =
       (indiceParolaIniziale + posizione - 1) % testoInSpirale.length;
     const indiceAttuale =
       (indiceParolaIniziale + posizione) % testoInSpirale.length;
-    const scalaPrecedente = Math.pow(fattoreRaggioSpirale, posizione - 1);
-    const scalaAttuale = Math.pow(fattoreRaggioSpirale, posizione);
     const larghezzaPrecedente =
       fontWidth(testoInSpirale[indicePrecedente]) * scalaPrecedente;
     const larghezzaAttuale =
-      fontWidth(testoInSpirale[indiceAttuale]) * scalaAttuale;
+      fontWidth(testoInSpirale[indiceAttuale]) * scala;
     const distanzaTraCaratteri =
       (larghezzaPrecedente + larghezzaAttuale) / 2 +
-      spazioTraLettereSpirale * ((scalaPrecedente + scalaAttuale) / 2);
-    const raggioPrecedente = raggiSpirale[posizione - 1];
-    const raggioAttuale = raggioTesto * scalaAttuale;
-    const raggioMedio = (raggioPrecedente + raggioAttuale) / 2;
+      spazioTraLettereSpirale * ((scalaPrecedente + scala) / 2);
+    const raggioMedio = (raggioPrecedente + raggio) / 2;
 
     angolo += distanzaTraCaratteri / raggioMedio;
-    angoliSpirale[posizione] = angolo;
-    raggiSpirale[posizione] = raggioAttuale;
-    scaleSpirale[posizione] = scalaAttuale;
   }
+
+  return { angolo, raggio, scala };
+}
+
+function coloreCarattereSpirale(raggio) {
+  // il colore dipende dal raggio: verso il centro resta leggibile
+  const progressoColore =
+    massimoGradienteColore * (1 - raggio / raggioSpirale);
+  return lerpColor(
+    coloreInizioSpirale,
+    coloreCentroSpirale,
+    progressoColore
+  );
+}
+
+function preparaBufferSpirale() {
+  spiraleGrafica.clear();
+  spiraleGrafica.resetMatrix();
+  spiraleGrafica.textFont(font);
+  spiraleGrafica.textStyle(BOLD);
+  spiraleGrafica.textSize(dimensioneTesto);
+  spiraleGrafica.textAlign(CENTER, CENTER);
+  spiraleGrafica.noStroke();
+  spiraleGrafica.translate(latoBufferSpirale / 2, latoBufferSpirale / 2);
+  ultimoCarattereMemorizzato = -1;
+  angoloSpiraleCorrente = 0;
+  raggioPrecedente = raggioSpirale;
+  scalaPrecedente = 1;
+}
+
+function disegnaCarattereNelBuffer(posizione) {
+  const indiceCarattere =
+    (indiceParolaIniziale + posizione) % testoInSpirale.length;
+  const { angolo, raggio, scala } = calcolaDatiCarattere(posizione);
+  const colore = coloreCarattereSpirale(raggio);
+
+  spiraleGrafica.push();
+  spiraleGrafica.translate(cos(angolo) * raggio, sin(angolo) * raggio);
+  spiraleGrafica.rotate(angolo + HALF_PI);
+  spiraleGrafica.fill(colore);
+  spiraleGrafica.scale(scala);
+  spiraleGrafica.text(testoInSpirale[indiceCarattere], 0, 0);
+  spiraleGrafica.pop();
+
+  angoloSpiraleCorrente = angolo;
+  raggioPrecedente = raggio;
+  scalaPrecedente = scala;
+}
+
+function disegnaCaratteriSpirale(
+  numeroPassi,
+  progressoPasso,
+  rotazione
+) {
+  // ogni carattere entra nel buffer una volta sola, quando è comparso del tutto
+  while (ultimoCarattereMemorizzato < numeroPassi - 1) {
+    ultimoCarattereMemorizzato++;
+    disegnaCarattereNelBuffer(ultimoCarattereMemorizzato);
+  }
+
+  push();
+  rotate(rotazione);
+  image(spiraleGrafica, -latoBufferSpirale / 2, -latoBufferSpirale / 2);
+  pop();
+
+  // l'ultimo carattere compare gradualmente, quindi resta dal vivo
+  const posizioneViva = ultimoCarattereMemorizzato + 1;
+  const indiceCarattere =
+    (indiceParolaIniziale + posizioneViva) % testoInSpirale.length;
+  const { angolo, raggio, scala } = calcolaDatiCarattere(posizioneViva);
+  const colore = coloreCarattereSpirale(raggio);
+  const opacita = posizioneViva === 0 ? 255 : progressoPasso * 255;
+
+  push();
+  rotate(rotazione);
+  translate(cos(angolo) * raggio, sin(angolo) * raggio);
+  rotate(angolo + HALF_PI);
+  fill(red(colore), green(colore), blue(colore), opacita);
+  scale(scala);
+  text(testoInSpirale[indiceCarattere], 0, 0);
+  pop();
 }
 
 function calcolaPosizioniCerchio() {
